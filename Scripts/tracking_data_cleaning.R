@@ -122,12 +122,16 @@ ggplot(final_data) +
   geom_point(aes(x = TimeShift, y = Date, col = TimeShift)) + 
   scale_color_viridis_c(
     breaks = seq(7 * 3600, 21 * 3600, by = 7200),
-    labels = function(x) format(hms::as_hms(x))
+    labels = function(x) {
+      format(hms::as_hms((x - 12 * 3600) %% (24 * 3600)))
+    }
   ) +
   scale_x_time(date_labels = "%H:%M") +
   scale_y_date(date_labels = "%Y-%m-%d") + 
   theme_bw() + 
-  labs(colour = "Horizontal accuracy") + 
+  theme(
+    axis.text.x = element_blank()) +
+  labs(colour = "Time") + 
   facet_wrap(~Collar_ID, scales = "free_y")
 
 ## Calendar ####
