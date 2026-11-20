@@ -197,7 +197,9 @@ ggplot() +
   coord_sf(xlim = c(bb_dy[1], bb_dy[3]),
            ylim = c(bb_dy[2], bb_dy[2]+(bb_dy[3]-bb_dy[1])), 
            expand = T) +
-  ggtitle("Derry") 
+  ggtitle("Derry") + 
+  
+  plot_layout(nrow = 3)
 
 ### Boxplots of kernel size ####
 ggplot(kernel_sizes) + 
@@ -299,9 +301,9 @@ ggplot(kernel_sizes_m) +
 ### Plot kernels spatially ####
 
 ggplot() + 
-  geom_sf(data = all_kernels_m %>% filter(County == "Roscommon" & level == "kde_0.95"), 
+  geom_sf(data = all_kernels_m %>% filter(County == "Roscommon" & level == "kde_0.95" & Badger_ID == "B991001006083451"), 
           aes(fill = Badger_ID), alpha = 0.5) + 
-  geom_sf(data = all_kernels_m %>% filter(County == "Roscommon" & level == "kde_0.5"), 
+  geom_sf(data = all_kernels_m %>% filter(County == "Roscommon" & level == "kde_0.5"& Badger_ID == "B991001006083451"), 
           aes(fill = Badger_ID)) + 
   theme_bw() + 
   facet_wrap(~Year+Month_lab, nrow = 2) +
@@ -452,14 +454,25 @@ mov_met <- tracks_with_mov_met %>%
 
 
 ggplot(mov_met %>% filter(n_locs < 2000)) +
-  geom_point(aes(x = n_locs, y = Value, col = Disturbance)) +
-  geom_smooth(aes(x = n_locs, y = Value, col = Disturbance)) + 
+  geom_point(aes(x = n_locs, y = Value)) +
+  geom_smooth(aes(x = n_locs, y = Value)) + 
   facet_wrap(~Variable, scales = "free_y") + 
   theme_bw()
 
 
-ggplot(mov_met) + 
-  geom_boxplot(aes(x = County, y = Value, fill = Disturbance)) + 
+
+ggplot(
+  mov_met %>% 
+    filter(County %in% c("Kilkenny", "Meath", "Monaghan") &
+           Variable %in% c("msd", "tot_dist"))) + 
+  geom_boxplot(aes(x = County, y = Value, fill = Disturbance)) +
+  geom_point(aes(x = County, y = Value, group = Disturbance),
+             shape = 1,
+             alpha = 0.5,
+             position = position_jitterdodge(
+               jitter.width = 0.2,
+               dodge.width = 0.8
+             )) +
   facet_wrap(~Variable, scale = "free_y") + 
   theme_bw()
 
@@ -504,10 +517,13 @@ ggplot(mov_met_m) +
   theme_bw()
 
 
-ggplot(mov_met_m %>% filter(County == "Kilkenny")) + 
+ggplot(
+  mov_met_m %>% 
+    filter(County != "Roscommon" &
+             Variable %in% c("msd", "tot_dist", "angle_corr", "sinuosity"))) + 
   geom_boxplot(aes(x = Month_lab, y = Value, fill = Disturbance)) + 
   facet_wrap(~Variable, scale = "free") + 
-  theme_bw()
+  theme_bw() 
 
 ggplot(mov_met_m %>% filter(County == "Meath")) + 
   geom_boxplot(aes(x = Month_lab, y = Value, fill = Disturbance)) + 
@@ -518,3 +534,70 @@ ggplot(mov_met_m %>% filter(County == "Monaghan")) +
   geom_boxplot(aes(x = Month_lab, y = Value, fill = Disturbance)) + 
   facet_wrap(~Variable, scale = "free") + 
   theme_bw()
+
+## By Bout ####
+
+### create bout ID to link back to rest of data ####
+trk_bout <- trk %>% 
+  mutate(Bout_ID = paste(Badger_ID, Date, Bout, sep = "_"))
+
+### nest by Bout ID ####
+trk_list_b <- trk_bout %>% 
+  nest(data = c(-Bout_ID))
+
+### remove bouts with less than 4 fixes ####
+count <- trk_list_b %>% 
+  group_by(Bout_ID) %>% 
+  summarise(n = map_dbl(data, nrow)) %>% 
+  filter(n > 3) 
+
+trk_list_b <- trk_list_b %>% 
+  filter(Bout_ID %in% count$Bout_ID)
+
+### calculate movement metrics ####
+tracks_with_mov_met_b <- trk_list_b %>% 
+  mutate(straightness = map(data, ~straightness(.x)), 
+         msd = map(data, ~ msd(.x)), 
+         cum_dist = map(data, ~cum_dist(.x)),
+         tot_dist = map(data, ~tot_dist(.x)), 
+         intensity_use = map(data, ~intensity_use(.x)), 
+         sinuosity = map(data, ~sinuosity(.x)), 
+         angle_corr = map(data, ~tac(.x))) %>% 
+  select(-data) %>% 
+  unnest(c(straightness, msd, cum_dist, tot_dist, intensity_use, sinuosity, angle_corr))
+
+#### extract metrics and reconstruct dataframe ####
+class(tracks_with_mov_met_b) <- NULL
+
+tracks_with_mov_met_b_df <- as.data.frame(tracks_with_mov_met_b) %>% 
+  separate(Bout_ID, into = c("Badger_ID", "Date", "Bout"), sep = "_") %>% 
+  mutate(Date = ymd(Date), 
+         Bout = as.numeric(Bout))
+  
+meta2 <- final_data_ITM %>% 
+  st_drop_geometry() %>% 
+  select(County, Badger_ID, Disturbance, Sex, Status, Collar_ID, Deployment_Date, Bout, 
+         Date, Month, Month_lab, Year_Month_lab) %>% 
+  distinct()
+
+tracks_with_mov_met_b_df <- tracks_with_mov_met_b_df %>% 
+  left_join(meta2)
+
+mov_met_b <- tracks_with_mov_met_b_df %>% 
+  mutate(straightness = as.numeric(straightness),
+         msd = as.numeric(msd),
+         cum_dist = as.numeric(cum_dist), 
+         tot_dist = as.numeric(tot_dist),
+         intensity_use = as.numeric(tot_dist),
+         sinuosity = as.numeric(sinuosity),
+         angle_corr = as.numeric(angle_corr)) %>% 
+  pivot_longer(cols = straightness:angle_corr, values_to = "Value", names_to = "Variable")
+
+
+ggplot(
+  mov_met_b %>% 
+    filter(County %in% c("Monaghan", "Kilkenny"), 
+           Variable %in% c("intensity_use", "msd", "straightness", "angle_corr"))) + 
+  geom_boxplot(aes(x = Month_lab, y = Value, fill = Sex)) + 
+  facet_wrap(County~Variable, scale = "free_y", ncol = 4) + 
+  theme_bw() 
