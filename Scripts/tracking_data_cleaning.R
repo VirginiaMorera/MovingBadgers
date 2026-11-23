@@ -3,11 +3,11 @@ rm(list = ls())
 source("Scripts/setup.R")
 
 # Clean tracking data ####
-df <- read_csv("Data/Tracking/all_collars_02_11_2026_plain_with_haccuracy.csv")
+df <- read_csv("Data/Tracking/All_Collars_Locations_Only-data-2026-11-16 12_43_57.csv")
 
 ## select columns, format datetimes ####
 all_data_clean <- df %>% 
-  select(ID = DeviceName, Time, h_acc_est, Latitude, Longitude) %>% 
+  select(ID = deviceName, Time, h_acc_est, Latitude = latitude, Longitude = longitude) %>% 
   mutate(DateTime = ymd_hms(Time),
          DateTimeLoc = force_tz(DateTime, tzone = "Europe/Dublin"), 
          DateTimeUTC = with_tz(DateTimeLoc, tzone = "UTC")) %>% 
@@ -19,14 +19,19 @@ all_data_clean <- all_data_clean %>%
   group_by(ID) %>% 
   mutate(
     TimeDif = DateTimeUTC - lag(DateTimeUTC), 
-    TimeDif = if_else(is.na(TimeDif), as.difftime(0, units = "mins"), TimeDif)
+    TimeDif = if_else(is.na(TimeDif), as.difftime(0, units = "secs"), TimeDif), 
+    TimeDif = as.numeric(TimeDif, units = "mins")
   )
+
+ggplot(all_data_clean %>% filter(TimeDif < 1500)) + 
+  geom_histogram(aes(x = TimeDif)) + 
+  geom_vline(aes(xintercept = 360), col = "red")
 
 ## separate data in bouts ####
 all_data_clean2 <- all_data_clean %>% 
   group_by(ID) %>% 
   mutate(
-    NewBout = as.numeric(TimeDif, units = "mins") > 400, # if time dif is bigger than 400 min make new bout
+    NewBout = TimeDif > 360, # if time dif is bigger than 400 min make new bout
     Bout = cumsum(NewBout) + 1, # everytime newbout = TRUE, add a value to Bout (so a bout count)
     Hour = hour(DateTimeUTC),
     Minute = minute(DateTimeUTC),
@@ -43,23 +48,35 @@ all_data_clean2 <- all_data_clean %>%
   group_by(ID, Bout) %>% 
   mutate(
     TimeDif_group = replace(TimeDif, 1, 0), 
-    CumTime_group = cumsum(as.numeric(TimeDif_group, units = "mins")), # time dif but now the first one of each bout is 0
+    CumTime_group = cumsum(TimeDif_group), # time dif but now the first one of each bout is 0
     Prev_acc = lag(h_acc_est), 
-    p2pdist = st_distance(geometry, lag(geometry), by_element = T), 
-    p2pspeed = (p2pdist/1000)/(TimeDif_group/60)) %>% # precision of the previous fix. This is to detect cold fixes happening. 
+    p2pdist = as.numeric(st_distance(geometry, lag(geometry), by_element = T)), #dist btw fixes in m
+    p2pspeed_ms = p2pdist/(TimeDif_group*60), # speed m/s
+    p2pspeed_kmh = (p2pdist/1000)/(TimeDif_group/60)) %>%  #speed km/h
   ungroup() %>% 
   mutate(longitude = st_coordinates(.)[,"X"], latitude = st_coordinates(.)[,"Y"]) %>% 
   st_drop_geometry()
 
-######### check p2ptime and distance and speed here 
+## filter by p2ptime and distance ####
 
+ggplot(all_data_clean2) + 
+  geom_histogram(aes(x = p2pdist), binwidth = 100) 
+
+ggplot(all_data_clean2 %>% filter(p2pspeed_kmh <25)) + 
+  geom_histogram(aes(x = p2pspeed_kmh), binwidth = 0.1) 
+
+
+# let's filter speeds under 5km/h based on the histogram and also Acevedo et al 2019 
+
+all_data_clean2 <- all_data_clean2 %>% 
+  filter(p2pspeed_kmh<5)
 
 ## filter devices with >10 positions ####
 retain <- all_data_clean2 %>% 
   group_by(ID) %>% 
   tally() %>% 
-  filter(n > 10) %>% 
-  print(n = 40)  
+  filter(n > 10) %>%
+  print(n = 100)  
 
 final_data <- all_data_clean2 %>% 
   filter(ID %in% retain$ID) %>% 
@@ -82,7 +99,7 @@ final_data <- final_data %>%
          DateTimeUTC, longitude, latitude, h_acc_est, DateTimeLoc, Bout, Date, 
          Hour, Minute, Week, Month, Month_lab, Year_Month_lab, Hours_since_19, 
          Hours_around_midnight, TimeShift, TimeDif_group, CumTime_group, TimeDif, 
-         Prev_acc, p2pdist, p2pspeed)
+         Prev_acc, p2pdist, p2pspeed_ms, p2pspeed_kmh)
 
 loc_count <- final_data %>% 
   group_by(Collar_ID) %>% 
@@ -101,9 +118,9 @@ ggplot(final_data) +
 ## Time between fixes ####
 # histogram of time between fixes. A device with many fixes with longer time between them may be malfunctioning
 ggplot(final_data) +
-  geom_histogram(aes(x = TimeDif_group/60)) +
+  geom_histogram(aes(x = TimeDif_group)) +
   theme_bw() + 
-  labs(title = "Time between fixes") + 
+  labs(title = "Time between fixes (min)") + 
   facet_wrap(~County+Collar_ID, scales = "free")
 
 ## Effect of cold fixes? ####
