@@ -301,9 +301,9 @@ ggplot(kernel_sizes_m) +
 ### Plot kernels spatially ####
 
 ggplot() + 
-  geom_sf(data = all_kernels_m %>% filter(County == "Roscommon" & level == "kde_0.95" & Badger_ID == "B991001006083451"), 
+  geom_sf(data = all_kernels_m %>% filter(County == "Roscommon" & level == "kde_0.95"), 
           aes(fill = Badger_ID), alpha = 0.5) + 
-  geom_sf(data = all_kernels_m %>% filter(County == "Roscommon" & level == "kde_0.5"& Badger_ID == "B991001006083451"), 
+  geom_sf(data = all_kernels_m %>% filter(County == "Roscommon" & level == "kde_0.5"), 
           aes(fill = Badger_ID)) + 
   theme_bw() + 
   facet_wrap(~Year+Month_lab, nrow = 2) +
@@ -528,12 +528,20 @@ ggplot(
 ggplot(mov_met_m %>% filter(County == "Meath")) + 
   geom_boxplot(aes(x = Month_lab, y = Value, fill = Disturbance)) + 
   facet_wrap(~Variable, scale = "free") + 
-  theme_bw()
+  theme_bw() + 
+  ggtitle("Meath")
 
 ggplot(mov_met_m %>% filter(County == "Monaghan")) + 
   geom_boxplot(aes(x = Month_lab, y = Value, fill = Disturbance)) + 
   facet_wrap(~Variable, scale = "free") + 
-  theme_bw()
+  theme_bw() + 
+  ggtitle("Monaghan")
+
+ggplot(mov_met_m %>% filter(County == "Kilkenny")) + 
+  geom_boxplot(aes(x = Month_lab, y = Value, fill = Disturbance)) + 
+  facet_wrap(~Variable, scale = "free") + 
+  theme_bw() + 
+  ggtitle("Kilkenny")
 
 ## By Bout ####
 
