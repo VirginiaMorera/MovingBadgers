@@ -3,7 +3,7 @@ rm(list = ls())
 source("Scripts/setup.R")
 
 # Clean tracking data ####
-df <- read_csv("Data/Tracking/All_Collars_Locations_Only-data-2026-11-16 12_43_57.csv")
+df <- read_csv("Data/Tracking/All_Collars_Locations_Only-data-2026-12-09 08_58_18.csv")
 
 ## select columns, format datetimes ####
 all_data_clean <- df %>% 
@@ -85,31 +85,71 @@ final_data <- all_data_clean2 %>%
 
 # Load and clean metadata ####
 metadata <- read_csv("G:/Shared drives/Badger (2 projects 2024) DAFM/DATA/UCD_Badger_Data/All_BAdgers/collar_metadata.csv") %>% 
-  mutate(Deployment_Date = dmy(Deployment_Date)) 
+  mutate(Deployment_Date = dmy(Deployment_Date), 
+         Recovery_Date = dmy(Collar_Recovered)) 
 
 # merge data and metadata ####
-final_data <- left_join(final_data, metadata)
+final_data_meta <- left_join(final_data, metadata)
 
 ## filter out all positions before deployment date ####
 
-final_data <- final_data %>% 
+final_data2 <- final_data_meta %>% 
   # mutate(Pre_deploymet = if_else(DateTimeUTC >= Deployment_Date, "Yes", "No"))
-  filter(DateTimeUTC >= Deployment_Date) %>% 
+  filter(DateTimeUTC >= Deployment_Date + 1) %>% 
+  filter(DateTimeUTC < Recovery_Date | is.na(Recovery_Date)) %>% 
   select(County, Disturbance, Sex, Status, Badger_ID, Collar_ID, Deployment_Date, 
          DateTimeUTC, longitude, latitude, h_acc_est, DateTimeLoc, Bout, Date, 
          Hour, Minute, Week, Month, Month_lab, Year_Month_lab, Hours_since_19, 
          Hours_around_midnight, TimeShift, TimeDif_group, CumTime_group, TimeDif, 
          Prev_acc, p2pdist, p2pspeed_ms, p2pspeed_kmh)
 
-loc_count <- final_data %>% 
+loc_count <- final_data2 %>% 
   group_by(Collar_ID) %>% 
   summarise(n_locs = n())
 
 # Several plots ####
 
+## spatial plots to check for outliers ####
+
+plot_list <- final_data2 %>%
+  split(.$Collar_ID) %>%
+  imap(~ ggplot(.x, aes(x = longitude, y = latitude)) +
+         geom_point(size = 0.5, alpha = 0.5) +
+         coord_quickmap() +
+         labs(
+           title = .y,
+           subtitle = paste("GPS fixes:", nrow(.x)),
+           x = "Longitude",
+           y = "Latitude"
+         ) +
+         theme_bw() +
+         theme(
+           plot.title = element_text(face = "bold"),
+           panel.grid.minor = element_blank()
+         )
+  )
+
+# Split plots into groups of four
+
+plot_pages <- plot_list %>%
+  split(ceiling(seq_along(.) / 4)) %>%
+  map(~ wrap_plots(.x, ncol = 2, nrow = 2))
+
+# Open PDF device
+pdf("Badger_Collar_GPS_Plots.pdf",
+    width = 11.7,
+    height = 8.3,
+    onefile = TRUE)
+
+# Print each group of four plots on a separate page
+walk(plot_pages, print)
+
+# Close PDF device
+dev.off()
+
 ## Fix time ####
 # at what minute do fixes happen? should have three peaks, as it should be every 20 min (+/- fix acquisition time)
-ggplot(final_data) + 
+ggplot(final_data2) + 
   geom_bar(aes(x = Minute)) + 
   scale_x_continuous(breaks = seq(0, 60, by = 10)) +
   theme_bw() + 
@@ -117,7 +157,7 @@ ggplot(final_data) +
 
 ## Time between fixes ####
 # histogram of time between fixes. A device with many fixes with longer time between them may be malfunctioning
-ggplot(final_data) +
+ggplot(final_data2) +
   geom_histogram(aes(x = TimeDif_group)) +
   theme_bw() + 
   labs(title = "Time between fixes (min)") + 
@@ -125,7 +165,7 @@ ggplot(final_data) +
 
 ## Effect of cold fixes? ####
 # USe this to assess the length of bouts. Too many too short bouts may indicate an issue with hot/cold fixes
-ggplot(final_data) + 
+ggplot(final_data2) + 
   geom_line(aes(x = CumTime_group, y = Bout, group = Bout)) + 
   geom_point(aes(x = CumTime_group, y = Bout, col = h_acc_est)) + 
   scale_color_viridis_c() +
@@ -134,7 +174,7 @@ ggplot(final_data) +
 
 ## Fixes througout the day ####
 # timing of fixes throughout the day 
-ggplot(final_data) + 
+ggplot(final_data2) + 
   geom_line(aes(x = TimeShift, y = Date, group = Bout)) + 
   geom_point(aes(x = TimeShift, y = Date, col = TimeShift)) + 
   scale_color_viridis_c(
@@ -153,7 +193,7 @@ ggplot(final_data) +
 
 ## Calendar ####
 
-final_data %>% 
+final_data2 %>% 
   group_by(Disturbance, Sex, County, Badger_ID) %>% 
   summarise(First_fix = min(Date), 
             Last_fix = max(Date)) %>% 
@@ -163,4 +203,5 @@ final_data %>%
   facet_wrap(~Disturbance, ncol = 1, scales = "free_y") + 
   theme_bw()
 
-saveRDS(final_data, file = "Data/Clean_data.RDS")
+# Save clean data ####
+saveRDS(final_data2, file = "Data/Clean_data.RDS")
