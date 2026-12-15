@@ -5,79 +5,53 @@ source("Scripts/setup.R")
 # Load and prep data ####
 
 ## Load clean data ####
-clean_data <- readRDS("Data/Clean_data.RDS")
-metadata <- read_csv("G:/Shared drives/Badger (2 projects 2024) DAFM/DATA/UCD_Badger_Data/All_BAdgers/collar_metadata.csv") %>% 
-  mutate(Deployment_Date = dmy(Deployment_Date)) 
-
-## Remove first 2 days after capture ####
-# (avoid capture effects on behaviour)
-
-final_data <-  clean_data %>% 
-  group_by(Collar_ID) %>% 
-  filter(DateTimeUTC > Deployment_Date + 2) %>% 
-  ungroup()
-
-## Turn data into sf ####
-
-final_data_sf <- final_data %>% 
-  st_as_sf(coords = c("longitude", "latitude"), crs = st_crs(4326)) %>% 
-  mutate(Month = as.factor(Month), 
-  )
-
-# transform into ITM (need planar crs for kernel measurements etc)
-final_data_ITM <- final_data_sf %>% 
-  st_transform(2157)
+clean_data <- readRDS("Data/all_badgers_20m_recurse.RDS") %>% 
+  mutate(County_Dist = paste(County, Disturbance, sep = "_"))
 
 # Extract env data in study areas ####
 
-## Create polygons of each study area #### 
-
-bbox_sf <- final_data_ITM  %>% 
-  split(.$County, drop = TRUE)  %>% 
-  map(function(x) {
-    st_sf(
-      group = x$County[1],
-      geometry = st_as_sfc(st_bbox(x))
-    )
-  }) %>% 
-list_rbind()  
-  
 ## Extract the clips of land use gdb at each study area ####
 # the Land Use 2018 geodatabase is so heavy it can't be loaded in full into R 
 # so we will clip just the polygons we want without loading it. 
 
-# land_cover_gpk <- "C:/Users/Virginia/Dropbox/Virginia_post_UB/02_Badger_tracking/MovingBadgers/Data/Env_vars/NationalLandCover2018ITM.gpkg"
-land_cover_gpk <- "C:/Users/morer/Dropbox/Virginia_post_UB/02_Badger_tracking/MovingBadgers/Data/Env_vars/NationalLandCover2018ITM.gpkg"
+land_cover_gpk <- "G:/Shared drives/Badger (2 projects 2024) DAFM/DATA/Environmental_data/NationalLandCover2018ITM.gpkg"
 
 st_layers(land_cover_gpk)
 
 
-study_areas <- seq_len(nrow(bbox_sf)) %>%
-  map(function(i) {
+study_areas <- seq_len(length(unique(clean_data$County_Dist))) %>%
+  purrr::map(function(i) {
     
     # Select one bounding box
-    bbox <- bbox_sf[i, ]
+    # bbox <- bbox_sf[i, ]
     
-    #select points 
+    # Select one dataset and turn into wkt object
+    mch <- clean_data %>% 
+      filter(County_Dist == unique(clean_data$County_Dist)[i]) %>% 
+      st_union() %>% 
+      st_convex_hull() 
     
-    # Convert polygon to WKT
-    wkt <- bbox %>%
-      st_geometry() %>%
+    wtk <- mch%>% 
       st_as_text()
     
+    # # Convert polygon to WKT
+    # wkt <- bbox %>%
+    #   st_geometry() %>%
+    #   st_as_text()
+ 
     # Read only features overlapping the bounding box
     st_read(
       dsn = land_cover_gpk,
       layer = "NATIONAL_LAND_COVER_MAP_ITM",
-      wkt_filter = wkt,
+      wkt_filter = wtk,
       quiet = TRUE
     ) %>% 
-      st_intersection(bbox) %>% 
+      st_intersection(mch) %>% 
       select(LEVEL_2_VALUE, LEVEL_2_ID) 
     
-  })
+  }, .progress = TRUE)
 
-names(study_areas) <- bbox_sf$group
+names(study_areas) <- unique(clean_data$County_Dist)
 
 study_areas_df <- study_areas %>% 
   map_df(as_tibble, .id = "County") %>% 
@@ -85,7 +59,7 @@ study_areas_df <- study_areas %>%
   st_set_geometry("geometry") %>% 
   mutate(Area = set_units(st_area(.), "km2")) %>% 
   mutate(
-    LandUseCat = case_match(
+    LandUseCat = recode_values(
       LEVEL_2_VALUE, 
       "Buildings" ~ "Artificial Surfaces", 
       "Ways" ~ "Artificial Surfaces", 
@@ -116,49 +90,87 @@ study_areas_df <- study_areas %>%
       "Bracken" ~ "Bracken",
       "Swamp" ~ "Swamp"
     )) %>% 
-  filter(LandUseCat %!in% c("Swamp", "Bracken", "Wet Heath", "Exposed Surfaces"))
+  filter(LandUseCat %!in% c("Swamp", "Bracken", "Wet Heath", "Exposed Surfaces")) %>% 
+  separate(County, into = c("County_LandUse", "Disturbance_LandUse"), sep = "_")
 
-points_joined <- final_data_ITM %>% 
+points_joined <- clean_data %>% 
   st_join(study_areas_df, join = st_intersects)
-  
+
+landuse_palette <- c(
+  "Artificial Surfaces"              = "#595959",
+  "Broadleaved Forest and Woodland"  = "#216E39",
+  "Coniferous Forest"                = "#145B70",
+  "Cultivated Land"                  = "#D9944A",
+  "Grassland"                        = "#85BC65",
+  "Hedgerows and Treelines"          = "#D4D64F",
+  "Mixed and Transitional Forest"   = "#82733D",
+  "Peatland"                         = "#79506B",
+  "Scrub"                            = "#B5A69A"
+)
+
+
 ggplot() + 
   geom_bar(data = points_joined %>% 
              filter(LandUseCat != "Waterbodies"), 
-           aes(x = County.y, fill = LandUseCat), 
+           aes(x = County, fill = LandUseCat), 
            position = "fill") + 
-  # scale_fill_viridis_d() +
+  scale_fill_manual(values = landuse_palette)+
   theme_bw() + 
+  # facet_wrap(~Disturbance, nrow = 2) + 
   ggtitle("Positions") + 
   
 ggplot() + 
   geom_bar(data = study_areas_df %>% 
              filter(LandUseCat != "Waterbodies"), 
-           aes(x = County, fill = LandUseCat), 
+           aes(x = County_LandUse, fill = LandUseCat), 
            position = "fill") + 
-  # scale_fill_viridis_d() +
+  scale_fill_manual(values = landuse_palette)+
   theme_bw() + 
+  # facet_wrap(~Disturbance_LandUse, nrow = 2) + 
   ggtitle("Availability")
 
 
 points_sum <- points_joined %>% 
   st_drop_geometry() %>% 
-  group_by(County.x, LandUseCat) %>% 
+  group_by(County, Disturbance, LandUseCat) %>% 
   summarise(count = n()) %>%
   mutate(percentage = round((count / sum(count)) * 100, 2)) %>% 
-  select(County = County.x, LandUseCat, Percentage_Use = percentage) 
+  select(County, LandUseCat, Disturbance, Percentage_Use = percentage) 
 
 study_areas_sum <- study_areas_df %>% 
   st_drop_geometry() %>% 
-  group_by(County, LandUseCat) %>% 
+  group_by(County_LandUse, Disturbance_LandUse, LandUseCat) %>% 
   summarise(count = n()) %>%
   mutate(Percentage_Available = round((count / sum(count)) * 100, 2)) %>% 
+  rename(County = County_LandUse, Disturbance = Disturbance_LandUse) %>% 
   left_join(points_sum)
 
-write.csv(study_areas_sum, file = "used_vs_available.csv")
+write.csv(study_areas_sum, file = "Outputs/used_vs_available.csv")
 
-# try this tomorrow 
+
+ggplot(points_joined %>% filter(County != "Derry")) + 
+  geom_boxplot(aes(x = LandUseCat, y = revisits, fill = LandUseCat)) +
+  labs(x = "Land Use", y = "Number of revisits") + 
+  facet_wrap(~County, scales = "free") + 
+  scale_fill_manual(values = landuse_palette) +
+  theme_bw() +
+  theme(axis.title.x=element_blank(),
+        axis.text.x=element_blank()) 
+
+ggplot(points_joined %>% filter(County != "Derry")) + 
+  geom_histogram(aes(fill = LandUseCat, x = totaltime), binwidth = 100) +
+  labs(x = "Residence time") + 
+  facet_grid(LandUseCat~County, scales = "free") + 
+  theme_bw()
+
+
+
+
+
+
+# This works but takes ages 
 xx <- st_distance(
-  final_data_ITM, 
+  clean_data, 
   study_areas_df %>% 
     filter(LandUseCat == "Hedgerows and Treelines")
   )
