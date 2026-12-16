@@ -25,6 +25,8 @@ library(ctmm)
 library(recurse)
 library(ggnewscale)
 library(gridExtra)
+library(clusterTrack)
+library(clusterTrack.Vis)
 
 `%!in%` <- Negate(`%in%`)
 
