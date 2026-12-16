@@ -136,7 +136,7 @@ inds <- unique(badgers_all$Collar_ID)
 
 results <- inds %>% 
   set_names() %>% 
-  map(
+  purrr::map(
     ~ plot_individual(
       ind_id = .x,
       tracking_data = badgers_all,
