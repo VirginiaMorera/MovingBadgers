@@ -3,7 +3,7 @@ rm(list = ls())
 source("Scripts/setup.R")
 
 # Clean tracking data ####
-df <- read_csv("Data/Tracking/All_Collars_Locations_Only-data-2026-12-09 08_58_18.csv")
+df <- read_csv("G:/Shared drives/Badger (2 projects 2024) DAFM/DATA/UCD_Badger_Data/All_BAdgers/All_GPS_DATA_UNCLEANED_FROM_GRAFANA/All_Collars_Locations_Only-data-2026-12-14 11_11_08.csv")
 
 ## select columns, format datetimes ####
 all_data_clean <- df %>% 
@@ -31,7 +31,7 @@ ggplot(all_data_clean %>% filter(TimeDif < 1500)) +
 all_data_clean2 <- all_data_clean %>% 
   group_by(ID) %>% 
   mutate(
-    NewBout = TimeDif > 360, # if time dif is bigger than 400 min make new bout
+    NewBout = TimeDif > 360, # if time dif is bigger than 360 min make new bout
     Bout = cumsum(NewBout) + 1, # everytime newbout = TRUE, add a value to Bout (so a bout count)
     Hour = hour(DateTimeUTC),
     Minute = minute(DateTimeUTC),
@@ -135,16 +135,12 @@ plot_pages <- plot_list %>%
   split(ceiling(seq_along(.) / 4)) %>%
   map(~ wrap_plots(.x, ncol = 2, nrow = 2))
 
-# Open PDF device
+# Print to pdf
 pdf("Badger_Collar_GPS_Plots.pdf",
     width = 11.7,
     height = 8.3,
     onefile = TRUE)
-
-# Print each group of four plots on a separate page
 walk(plot_pages, print)
-
-# Close PDF device
 dev.off()
 
 ## Fix time ####
