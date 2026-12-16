@@ -6,60 +6,38 @@ source("Scripts/setup.R")
 
 ## Load clean data ####
 clean_data <- readRDS("Data/Clean_data.RDS")
+
+## Load metadata ####
 metadata <- read_csv("G:/Shared drives/Badger (2 projects 2024) DAFM/DATA/UCD_Badger_Data/All_BAdgers/collar_metadata.csv") %>% 
-  mutate(Deployment_Date = dmy(Deployment_Date)) 
+  mutate(Deployment_Date = dmy(Deployment_Date), 
+         Recovery_Date = dmy(Collar_Recovered)) 
 
-## Remove first 2 days after capture ####
-# (avoid capture effects on behaviour)
+## Turn data into sf ####
 
-final_data <-  clean_data %>% 
-  group_by(Collar_ID) %>% 
-  filter(DateTimeUTC > Deployment_Date + 2) %>% 
-  ungroup()
-
-loc_count <- final_data %>% 
-  group_by(Badger_ID) %>% 
-  summarise(n_locs = n()) %>% 
-  print(n = 30)
-
-# Turn data into sf ####
-
-final_data_sf <- final_data %>% 
+final_data_sf <- clean_data %>% 
   st_as_sf(coords = c("longitude", "latitude"), crs = st_crs(4326)) %>% 
-  mutate(Month = as.factor(Month), 
-  )
-
-# transform into ITM (need planar crs for kernel measurements etc)
-final_data_ITM <- final_data_sf %>% 
+  mutate(Month = as.factor(Month)) %>% 
   st_transform(2157)
 
-# Previsualisation ####
-
-## Interactive plot ####
-# mapview(final_data_ITM, zcol = "Disturbance")
-
-## Static plot ####
-ggplot(final_data) + 
-  geom_path(aes(x = longitude, y = latitude, group = Bout), linewidth = 0.1, col = "gray") + 
-  geom_point(aes(x = longitude, y = latitude, col = Hours_since_19)) + 
-  scale_color_viridis_c() +
-  # coord_equal() +
-  facet_wrap(~County+Badger_ID, scales = "free") +
-  theme_bw()
+## Count locs per badger ####
+loc_count <- final_data_sf %>% 
+  st_drop_geometry() %>% 
+  group_by(Badger_ID) %>% 
+  summarise(n_locs = n())
 
 # Home range analysis ####
 
 ## Kernels by ID ####
 
 ### turn data into track object ####
-trk <- final_data_ITM %>%
+trk <- final_data_sf %>%
   mutate(x = st_coordinates(.)[,1],
          y = st_coordinates(.)[,2]) %>%
   st_drop_geometry() %>% 
   mk_track(.x = x, .y = y,
            .t = DateTimeUTC,
            id = Badger_ID,
-           crs = st_crs(final_data_ITM)$epsg, 
+           crs = st_crs(final_data_sf)$epsg, 
            all_cols = T)
 
 ### nest by ID ####
@@ -68,20 +46,17 @@ trk_list <- trk %>%
 
 ### calculate kernel surface ####
 
-# (with automatically calculated h for each)
+# akde takes longer!! revert to kde if strapped for time 
 trk_kde <- trk_list %>%
-  mutate(kde = purrr::map(data, ~ hr_kde(.x))) 
-
-# # h values to obtain the average
-# h_values <- purrr::map(trk_kde$kde, "h")
-# 
-# h_values <- sapply(h_values, "[[", 1)
-# mean(h_values)
+  mutate(kde = purrr::map(data, ~ hr_akde(.x, levels = c(0.50, 0.95)))) 
 
 ### calculate 50% and 95% isopleths ####
 trk_kde <- trk_kde %>%
-  mutate(kde95 = purrr::map(kde, ~ hr_isopleths(.x, levels = 0.95)), 
-         kde50 = purrr::map(kde, ~ hr_isopleths(.x, levels = 0.50))) 
+  mutate(
+    isopleths = purrr::map(kde, ~ hr_isopleths(.x)),
+    kde95 = purrr::map(isopleths, ~ filter(.x, level == 0.95)),
+    kde50 = purrr::map(isopleths, ~ filter(.x, level == 0.50))
+  )
 
 # unnest 50% kernels
 kde50 <- trk_kde %>% 
@@ -99,114 +74,54 @@ st_geometry(kde95) <- "geometry"
 
 ### put all kernels together ####
 all_kernels <- bind_rows(kde50, kde95) %>% 
-  select(-what) %>% 
   mutate(level = paste("kde", level, sep = "_"))  
   
-### Join with metadata 
+### Join with metadata  ####
 # but remove all collar-specific variables or we'll have duplicated rows 
-# for badgers that hae been collared twice
+# for badgers that have been collared twice
 
 all_kernels <- metadata %>% 
   select(Badger_ID, County, Disturbance) %>% 
   distinct() %>% 
   right_join(all_kernels) %>% 
-  st_as_sf(., sf_column_name = "geometry")
-
-### obtain kernel sizes ####
-kernel_sizes <- all_kernels %>% 
-  select(County, Disturbance, Badger_ID, area, level)  %>% 
-  # st_drop_geometry() %>% 
+  st_as_sf(., sf_column_name = "geometry") %>% 
   mutate(area = as.numeric(conv_unit(area, "m2", "km2"))) %>% 
-  left_join(loc_count)
+  left_join(loc_count) 
+
+### Plot kernels ####
+saveRDS(all_kernels_plot, file = "Outputs/all_kernel_plots.RDS")
+
+# Kernels are plotted on html through a Quarto document called kernel_pots.qmd
+# Available now at https://rpubs.com/V_Morera-Pujol/badger_kernels
 
 ### Plot kernel size vs n fixes ####
-ggplot(kernel_sizes %>% filter(n_locs<6000)) + 
-  geom_point(aes(y = area, x = n_locs, col = level)) + 
-  geom_smooth(aes(y = area, x = n_locs, col = level), method = "loess") +
+
+kernel_sizes_wide <- all_kernels %>%  
+  st_drop_geometry() %>% 
+  pivot_wider(names_from = what, 
+              values_from = area) 
+
+ggplot(kernel_sizes_wide) + 
+  geom_point(aes(y = estimate, x = n_locs, col = level)) + 
+  # geom_ribbon(aes(ymin = `lci (0.95)`, 
+  #                 ymax = `uci (0.95)`, 
+  #                 x = n_locs, 
+  #                 fill = level), alpha = 0.5) +
+  geom_smooth(aes(y = estimate, x = n_locs, col = level), method = "loess") +
   theme_bw()
 
 
-### Plot kernels ####
-
-bb_rc <- st_bbox(all_kernels %>% filter(County == "Roscommon" & level == "kde_0.95"))
-bb_mn <- st_bbox(all_kernels %>% filter(County == "Monaghan" & level == "kde_0.95"))
-bb_mh <- st_bbox(all_kernels %>% filter(County == "Meath" & level == "kde_0.95"))
-bb_dl <- st_bbox(all_kernels %>% filter(County == "Donegal" & level == "kde_0.95"))
-bb_kk <- st_bbox(all_kernels %>% filter(County == "Kilkenny" & level == "kde_0.95"))
-bb_dy <- st_bbox(all_kernels %>% filter(County == "Derry" & level == "kde_0.95"))
-
-
-ggplot() + 
-  geom_sf(data = all_kernels %>% filter(County == "Roscommon" & level == "kde_0.95"), 
-          aes(fill = Badger_ID), alpha = 0.5) + 
-  geom_sf(data = all_kernels %>% filter(County == "Roscommon" & level == "kde_0.5"), 
-          aes(fill = Badger_ID)) + 
-  theme_bw() + 
-  coord_sf(xlim = c(bb_rc[1], bb_rc[1]+(bb_rc[4]-bb_rc[2])), 
-           ylim = c(bb_rc[2], bb_rc[4])) + 
-  ggtitle("Roscommon") + 
-  
-ggplot() + 
-  geom_sf(data = all_kernels %>% filter(County == "Monaghan" & level == "kde_0.95"), 
-          aes(fill = Badger_ID), alpha = 0.5) + 
-  geom_sf(data = all_kernels %>% filter(County == "Monaghan" & level == "kde_0.5"), 
-          aes(fill = Badger_ID)) + 
-  theme_bw() + 
-  coord_sf(xlim = c(bb_mn[1], bb_mn[1]+(bb_mn[4]-bb_mn[2])), 
-           ylim = c(bb_mn[2], bb_mn[4])) + 
-  ggtitle("Monaghan") + 
-  
-  
-  ggplot() + 
-  geom_sf(data = all_kernels %>% filter(County == "Meath" & level == "kde_0.95"), 
-          aes(fill = Badger_ID), alpha = 0.5) + 
-  geom_sf(data = all_kernels %>% filter(County == "Meath" & level == "kde_0.5"), 
-          aes(fill = Badger_ID)) + 
-  theme_bw() + 
-  coord_sf(xlim = c(bb_mh[1], bb_mh[3]),
-           ylim = c(bb_mh[2], bb_mh[2]+(bb_mh[3]-bb_mh[1]))) +
-  ggtitle("Meath") +
-  
-  
-  ggplot() + 
-  geom_sf(data = all_kernels %>% filter(County == "Kilkenny" & level == "kde_0.95"), 
-          aes(fill = Badger_ID), alpha = 0.5) + 
-  geom_sf(data = all_kernels %>% filter(County == "Kilkenny" & level == "kde_0.5"), 
-          aes(fill = Badger_ID)) + 
-  theme_bw() + 
-  coord_sf(xlim = c(bb_kk[1], bb_kk[3]),
-           ylim = c(bb_kk[2], bb_kk[2]+(bb_kk[3]-bb_kk[1]))) +
-  ggtitle("Kilkenny") + 
-  
-  ggplot() + 
-  geom_sf(data = all_kernels %>% filter(County == "Donegal" & level == "kde_0.95"), 
-          aes(fill = Badger_ID), alpha = 0.5) + 
-  geom_sf(data = all_kernels %>% filter(County == "Donegal" & level == "kde_0.5"), 
-          aes(fill = Badger_ID)) + 
-  theme_bw() + 
-  coord_sf(xlim = c(bb_dl[1], bb_dl[3]),
-           ylim = c(bb_dl[2], bb_dl[2]+(bb_dl[3]-bb_dl[1]))) +
-  ggtitle("Donegal") +  
-  
-  ggplot() + 
-  geom_sf(data = all_kernels %>% filter(County == "Derry" & level == "kde_0.95"), 
-          aes(fill = Badger_ID), alpha = 0.5) + 
-  geom_sf(data = all_kernels %>% filter(County == "Derry" & level == "kde_0.5"), 
-          aes(fill = Badger_ID)) + 
-  theme_bw() + 
-  coord_sf(xlim = c(bb_dy[1], bb_dy[3]),
-           ylim = c(bb_dy[2], bb_dy[2]+(bb_dy[3]-bb_dy[1])), 
-           expand = T) +
-  ggtitle("Derry") + 
-  
-  plot_layout(nrow = 3)
-
 ### Boxplots of kernel size ####
-ggplot(kernel_sizes) + 
-  geom_boxplot(aes(x = Disturbance, fill = Disturbance, y = area)) +
-  facet_grid(level~County, scales = "free_x") + 
+ggplot(all_kernels %>% filter(what == "estimate" & level == "kde_0.5")) + 
+  geom_boxplot(aes(x = County, fill = Disturbance, y = area)) +
   theme_bw() + 
-  ggtitle("Territory size")  
+  ggtitle("Home range size (50% akde)")  +
+
+ggplot(all_kernels %>% filter(what == "estimate" & level == "kde_0.95")) + 
+  geom_boxplot(aes(x = County, fill = Disturbance, y = area)) +
+  theme_bw() + 
+  ggtitle("Territory size (95% akde)")  
+
 
 ## Kernels by ID and month  #### 
 
@@ -230,13 +145,17 @@ trk_list_m <- trk_list_m %>%
 
 # (with automatically calculated h for each)
 trk_kde_m <- trk_list_m %>%
-  mutate(kde = purrr::map(data, ~ hr_kde(.x))) 
+  mutate(kde = purrr::map(data, ~ hr_akde(.x, levels = c(0.50, 0.95))))  
 
 
 ### calculate 50% and 95% isopleths ####
 trk_kde_m <- trk_kde_m %>%
-  mutate(kde95 = purrr::map(kde, ~ hr_isopleths(.x, levels = 0.95)), 
-         kde50 = purrr::map(kde, ~ hr_isopleths(.x, levels = 0.50))) 
+  mutate(
+    isopleths = purrr::map(kde, ~ hr_isopleths(.x)),
+    kde95 = purrr::map(isopleths, ~ filter(.x, level == 0.95)),
+    kde50 = purrr::map(isopleths, ~ filter(.x, level == 0.50))
+  )
+
 
 # unnest 50% kernels
 kde50_m <- trk_kde_m %>% 
@@ -258,19 +177,20 @@ metadata <- metadata %>%
   distinct()
   
 all_kernels_m <- bind_rows(kde50_m, kde95_m) %>% 
-  select(-what) %>% 
+  # select(-what) %>% 
   mutate(level = paste("kde", level, sep = "_")) %>% 
   left_join(metadata) %>% 
   separate(Year_Month_lab, into = c("Year", "Month_lab"), sep = "_") %>%
   mutate(Month_lab = factor(Month_lab, levels = c("Jan", "Feb", "Mar",
                                                   "Apr", "May", "Jun", 
                                                   "Jul", "Aug", "Sep", 
-                                                  "Oct", "Nov", "Dec")))
+                                                  "Oct", "Nov", "Dec"))) %>% 
+  filter(what == "estimate")
 
 
 ### obtain kernel sizes ####
 
-loc_count_m <- final_data %>% 
+loc_count_m <- clean_data %>% 
   group_by(Badger_ID, Year_Month_lab) %>% 
   summarise(n_locs = n()) %>% 
   separate(Year_Month_lab, into = c("Year", "Month_lab"), sep = "_")
@@ -364,17 +284,6 @@ ggplot() +
   facet_wrap(~Month_lab) +
   ggtitle("Donegal high disturbance")  
 
-# ggplot() + 
-#   geom_sf(data = all_kernels_m %>% 
-#             filter(County == "Donegal" & level == "kde_0.95" & Disturbance == "Low"), 
-#           aes(fill = Badger_ID), alpha = 0.5) + 
-#   geom_sf(data = all_kernels_m %>% 
-#             filter(County == "Donegal" & level == "kde_0.5" & Disturbance == "Low"), 
-#           aes(fill = Badger_ID)) + 
-#   theme_bw() + 
-#   facet_wrap(~Month_lab) +
-#   ggtitle("Donegal low disturbance") 
-
 ggplot() + 
   geom_sf(data = all_kernels_m %>% 
             filter(County == "Meath" & level == "kde_0.95", Disturbance == "High"), 
@@ -406,20 +315,44 @@ ggplot() +
   facet_wrap(~Month_lab) + 
   ggtitle("Derry") 
 
+ggplot() + 
+  geom_sf(data = all_kernels_m %>% filter(County == "Cork" & level == "kde_0.95"), 
+          aes(fill = Badger_ID), alpha = 0.5) + 
+  geom_sf(data = all_kernels_m %>% filter(County == "Cork" & level == "kde_0.5"), 
+          aes(fill = Badger_ID)) + 
+  theme_bw() + 
+  facet_wrap(~Month_lab) + 
+  ggtitle("Cork") 
+
+
+
 ### Boxplots of kernel size ####
 ggplot(kernel_sizes_m %>% filter(level == "kde_0.95")) + 
   geom_boxplot(aes(x = Month_lab, fill = Disturbance, y = area)) + 
   theme_bw() + 
-  facet_wrap(~County, nrow = 1) +
-  ggtitle("95% kernel") + 
+  facet_wrap(~County, scales = "free_y") +
+  ggtitle("Territory (95% akde)") 
   
-  ggplot(kernel_sizes_m %>% filter(level == "kde_0.5")) + 
+ggplot(kernel_sizes_m %>% filter(level == "kde_0.5")) + 
   geom_boxplot(aes(x = Month_lab, fill = Disturbance, y = area)) + 
   theme_bw() +
-  facet_wrap(~County, nrow = 1) +
-  ggtitle("50% kernel") +
+  facet_wrap(~County, scales = "free_y") +
+  ggtitle("Home range (50% akde)") 
+
+ggplot(kernel_sizes_m %>% filter(level == "kde_0.5")) + 
+  geom_boxplot(aes(x = Month_lab, fill = Disturbance, y = area)) + 
+  theme_bw() +
+  facet_wrap(~Disturbance, scales = "free_y") +
+  ggtitle("Home range (50% akde)") +
+
+ggplot(kernel_sizes_m %>% filter(level == "kde_0.95")) + 
+  geom_boxplot(aes(x = Month_lab, fill = Disturbance, y = area)) + 
+  theme_bw() +
+  facet_wrap(~Disturbance, scales = "free_y") +
+  ggtitle("Territory (95% akde)") +
   
-  plot_layout(nrow = 2)
+plot_layout(ncol = 1)
+
 
 
 # Movement metrics ####
@@ -582,7 +515,7 @@ tracks_with_mov_met_b_df <- as.data.frame(tracks_with_mov_met_b) %>%
   mutate(Date = ymd(Date), 
          Bout = as.numeric(Bout))
   
-meta2 <- final_data_ITM %>% 
+meta2 <- clean_data %>% 
   st_drop_geometry() %>% 
   select(County, Badger_ID, Disturbance, Sex, Status, Collar_ID, Deployment_Date, Bout, 
          Date, Month, Month_lab, Year_Month_lab) %>% 
@@ -609,3 +542,76 @@ ggplot(
   geom_boxplot(aes(x = Month_lab, y = Value, fill = Sex)) + 
   facet_wrap(County~Variable, scale = "free_y", ncol = 4) + 
   theme_bw() 
+
+
+## NSD by collar_ID 
+trk <- final_data_sf %>%
+  mutate(x = st_coordinates(.)[,1],
+         y = st_coordinates(.)[,2]) %>%
+  st_drop_geometry() %>% 
+  mk_track(.x = x, .y = y,
+           .t = DateTimeUTC,
+           id = Badger_ID,
+           crs = st_crs(final_data_sf)$epsg, 
+           all_cols = T)
+
+### nest by ID ####
+trk_list <- trk %>% 
+  nest(data = -Badger_ID)
+
+tracks_with_mov_met <- trk_list %>% 
+  mutate(nsd = map(data, ~nsd(.x))) %>% 
+  select(-data) %>% 
+  as_tibble() %>% 
+  unnest(nsd)
+
+
+final_data_sf <- final_data_sf %>% 
+  mutate(nsd = tracks_with_mov_met$nsd)
+
+
+## Smoothed nsd ####
+
+final_data_sf <- final_data_sf %>%
+group_by(Badger_ID) %>%
+  arrange(DateTimeUTC, .by_group = TRUE) %>%
+  mutate(
+    nsd_smooth_12 = slider::slide_index_dbl(
+      .x = nsd,
+      .i = DateTimeUTC,
+      .f = ~ median(.x, na.rm = TRUE),
+      .before = hours(6),
+      .after = hours(6)
+    ) 
+  ) %>%
+  ungroup()
+
+
+## plot and save ####
+plot_list <- final_data_sf %>%
+  group_by(Badger_ID) %>%
+  group_split() %>%
+  set_names(map_chr(., ~ as.character(first(.x$Badger_ID)))) %>%
+  map(~ ggplot(.x, aes(x = DateTimeUTC)) +
+        geom_line(aes(y = nsd), colour = "grey75", linewidth = 0.3) +
+        geom_line(aes(y = nsd_smooth_12), colour = "steelblue", linewidth = 0.8) +
+        facet_wrap(~Badger_ID, scales = "free") +
+        labs(x = "Date", y = "Net squared displacement") +
+        theme_bw())  
+
+# Arrange plots into a 2x2 grid
+plot_grid <- marrangeGrob(
+  grobs = plot_list,
+  nrow = 2,
+  ncol = 2,
+  top = NULL
+)
+
+# Save as a multi-page PDF
+ggsave(
+  filename = "Outputs/Badger_NSD_Plots.pdf",
+  plot = plot_grid,
+  width = 12,
+  height = 8,
+  units = "in"
+)
